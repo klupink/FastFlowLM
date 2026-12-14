@@ -1,0 +1,6 @@
+# Only the local-ocr addition is covered; PNG bytes must never be normalized.
+/.github/workflows/amd-skills-evals.yml text eol=lf
+/skills/local-ocr/**/*.md text eol=lf
+/skills/local-ocr/**/*.py text eol=lf
+/skills/local-ocr/**/*.json text eol=lf
+/skills/local-ocr/**/*.png binary
