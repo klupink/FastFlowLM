@@ -1,0 +1,35 @@
+name: AMD Skills Checks
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - ".github/workflows/amd-skills-evals.yml"
+  # A manual run explicitly requests the real OCR tests on the NPU runner.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: AMD Skills Checks
+    uses: amd/skillgauge/.github/workflows/skill-evals.yml@v0.2.0
+    secrets: inherit
+    with:
+      skill_globs: skills/local-ocr
+      skills: local-ocr
+      routing_room: none
+      infra_paths: .github/workflows/amd-skills-evals.yml
+      skill_files: skill-card.md
+      skill_sections: Description,Owner,License
+      min_positive: "3"
+      min_negative: "2"
+      # PRs need no API key or NPU; manual runs add behavioral evaluation only.
+      mode: ${{ github.event_name == 'workflow_dispatch' && 'behavioral' || 'references' }}
+      api_key_secret: ANTHROPIC_API_KEY
+      # These labels must match a registered runner; replace xdna2 if needed.
+      # Skillgauge appends Windows from behavior_os to the base labels.
+      behavior_runner: '["self-hosted", "X64", "xdna2"]'
+      behavior_os: Windows
+      behavior_timeout_minutes: 90
