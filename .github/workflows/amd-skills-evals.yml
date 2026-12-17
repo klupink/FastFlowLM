@@ -5,6 +5,7 @@ on:
     paths:
       - "skills/**"
       - ".github/workflows/amd-skills-evals.yml"
+      - ".github/scripts/skillgauge_codex.py"
   # A manual run explicitly requests the real OCR tests on the NPU runner.
   workflow_dispatch:
 
@@ -12,24 +13,113 @@ permissions:
   contents: read
 
 jobs:
-  evals:
-    name: AMD Skills Checks
-    uses: amd/skillgauge/.github/workflows/skill-evals.yml@v0.2.0
-    secrets: inherit
+  structure:
+    name: Skill structure
+    uses: amd/skillgauge/.github/workflows/skill-evals.yml@e4479d9b3977efffb5cb93e33d5b7651b0182825
     with:
       skill_globs: skills/local-ocr
       skills: local-ocr
       routing_room: none
-      infra_paths: .github/workflows/amd-skills-evals.yml
+      infra_paths: .github/workflows/amd-skills-evals.yml,.github/scripts/skillgauge_codex.py
       skill_files: skill-card.md
       skill_sections: Description,Owner,License
       min_positive: "3"
       min_negative: "2"
-      # PRs need no API key or NPU; manual runs add behavioral evaluation only.
-      mode: ${{ github.event_name == 'workflow_dispatch' && 'behavioral' || 'references' }}
-      api_key_secret: ANTHROPIC_API_KEY
-      # These labels must match a registered runner; replace xdna2 if needed.
-      # Skillgauge appends Windows from behavior_os to the base labels.
-      behavior_runner: '["self-hosted", "X64", "xdna2"]'
-      behavior_os: Windows
-      behavior_timeout_minutes: 90
+      # This reusable leg never starts an agent or reads a provider secret.
+      mode: references
+      api_key_secret: ""
+
+  behavioral:
+    name: OCR behavior (Codex / Windows XDNA2)
+    needs: structure
+    # Run trusted default-branch code on the NPU host only after manual dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, Windows, X64, xdna2]
+    timeout-minutes: 90
+    concurrency:
+      group: local-ocr-xdna2-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      SKILLGAUGE_CODEX_MODEL: ${{ vars.SKILLGAUGE_CODEX_MODEL || 'gpt-6.2-sol' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check out pinned skillgauge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: amd/skillgauge
+          ref: e4479d9b3977efffb5cb93e33d5b7651b0182825
+          path: .skillgauge-action
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - name: Install Codex only when the pinned CLI is missing
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          version = "0.178.0"
+          prefix = Path(os.environ["LOCALAPPDATA"]) / "FastFlowLM/skills/local-ocr/eval-tools" / ("codex-" + version)
+          manifest = prefix / "node_modules/@openai/codex/package.json"
+          binary_dir = prefix / "node_modules/.bin"
+          cli = binary_dir / "codex.cmd"
+          try:
+              reused = cli.is_file() and json.loads(manifest.read_text(encoding="utf-8")).get("version") == version
+          except (OSError, ValueError):
+              reused = False
+          if reused:
+              probe = subprocess.run([str(cli), "--version"], capture_output=True, text=True, encoding="utf-8")
+              reused = probe.returncode == 0 and probe.stdout.strip() == "codex-cli " + version
+          if not reused:
+              npm = shutil.which("npm")
+              if not npm:
+                  raise SystemExit("npm is missing after Set up Node.")
+              subprocess.run([npm, "install", "--prefix", str(prefix), "--no-audit", "--no-fund", "@openai/codex@" + version], check=True)
+          subprocess.run([str(cli), "--version"], check=True)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as handle:
+              handle.write(str(binary_dir) + "\n")
+          print("Reused Codex CLI." if reused else "Installed pinned Codex CLI.")
+      - name: Prepare cached skillgauge dependencies
+        shell: powershell
+        run: |
+          uv run --no-project --with ".skillgauge-action[inspect]" python -c "from skillgauge.cli import main; import inspect_ai; print('skillgauge dependencies ready')"
+          exit $LASTEXITCODE
+      - name: Run OCR behavioral evaluation with Codex
+        shell: powershell
+        # Expose the key only to this step, after dependency installation.
+        env:
+          CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CODEX_API_KEY)) {
+            throw "Add the OPENAI_API_KEY repository secret before running OCR behavioral evaluation."
+          }
+          uv run --offline --no-project --with ".skillgauge-action[inspect]" python .github/scripts/skillgauge_codex.py behavioral --skills-dir skills/local-ocr --skill local-ocr --model "$env:SKILLGAUGE_CODEX_MODEL" --effort medium --min-positive 3 --min-negative 2 --timeout 4800 --output behavioral-report.json
+          exit $LASTEXITCODE
+      - name: Upload OCR evaluation report and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: local-ocr-codex-evaluation
+          path: |
+            behavioral-report.json
+            .skillgauge/logs/
+          include-hidden-files: true
+          if-no-files-found: warn

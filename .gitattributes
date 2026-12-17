@@ -1,5 +1,7 @@
 # Only the local-ocr addition is covered; PNG bytes must never be normalized.
+/.gitattributes text eol=lf
 /.github/workflows/amd-skills-evals.yml text eol=lf
+/.github/scripts/skillgauge_codex.py text eol=lf
 /skills/local-ocr/**/*.md text eol=lf
 /skills/local-ocr/**/*.py text eol=lf
 /skills/local-ocr/**/*.json text eol=lf
